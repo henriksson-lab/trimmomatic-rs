@@ -1,0 +1,17 @@
+[package]
+name = "trimmomatic-rs"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "GPL-3.0-or-later"
+description = "Native Rust port of Trimmomatic's FASTQ trimming pipeline"
+
+[[bin]]
+name = "trimmomatic-rs"
+path = "src/main.rs"
+
+[dependencies]
+bzip2 = "0.6"
+flate2 = "1.1"
+rayon = "1.12"
+regex = "1.12"

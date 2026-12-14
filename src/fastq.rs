@@ -17,6 +17,94 @@ pub struct Record {
 }
 
 impl Record {
+    /// Construct a typed record from ASCII sequence and encoded qualities.
+    /// The name and plus-line comment omit their FASTQ punctuation.
+    pub fn from_fastq(
+        name: String,
+        sequence: Vec<u8>,
+        comment: String,
+        quality: &[u8],
+        phred: i32,
+    ) -> io::Result<Self> {
+        Self::validate_ascii(&sequence, quality, phred)?;
+        let length = sequence.len();
+        Ok(Self {
+            name,
+            sequence,
+            comment,
+            quality: quality.iter().map(|&value| u16::from(value)).collect(),
+            span: 0..length,
+            phred,
+            survives: true,
+        })
+    }
+
+    /// Refill the record, retaining the existing buffer allocations.
+    pub fn reset_fastq(
+        &mut self,
+        name: &str,
+        sequence: &[u8],
+        comment: &str,
+        quality: &[u8],
+        phred: i32,
+    ) -> io::Result<()> {
+        Self::validate_ascii(sequence, quality, phred)?;
+        self.name.clear();
+        self.name.push_str(name);
+        self.sequence.clear();
+        self.sequence.extend_from_slice(sequence);
+        self.comment.clear();
+        self.comment.push_str(comment);
+        self.quality.clear();
+        self.quality.extend(quality.iter().copied().map(u16::from));
+        self.span = 0..sequence.len();
+        self.phred = phred;
+        self.survives = true;
+        Ok(())
+    }
+
+    fn validate_ascii(sequence: &[u8], quality: &[u8], phred: i32) -> io::Result<()> {
+        if !matches!(phred, 33 | 64)
+            || !sequence.is_ascii()
+            || sequence.len() != quality.len()
+            || !quality.is_ascii()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid FASTQ record",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Append the retained span as four-line FASTQ to a caller-owned buffer.
+    pub fn append_fastq(&self, out: &mut Vec<u8>) {
+        out.push(b'@');
+        out.extend_from_slice(self.name.as_bytes());
+        out.push(b'\n');
+        out.extend_from_slice(self.bases());
+        out.extend_from_slice(b"\n+");
+        out.extend_from_slice(self.comment.as_bytes());
+        out.push(b'\n');
+        let quality = self.qualities();
+        if quality.iter().all(|&value| value < 128) {
+            out.extend(quality.iter().map(|&value| value as u8));
+        } else {
+            out.extend_from_slice(String::from_utf16_lossy(quality).as_bytes());
+        }
+        out.push(b'\n');
+    }
+
+    /// The original plus-line comment.
+    pub fn comment(&self) -> &str {
+        &self.comment
+    }
+
+    /// Encoded quality units for the retained span.
+    pub fn qualities(&self) -> &[u16] {
+        &self.quality[self.span.clone()]
+    }
+
     pub fn len(&self) -> usize {
         self.span.len()
     }
@@ -218,18 +306,7 @@ impl Output {
 
     pub fn record(&mut self, record: &Record) -> io::Result<()> {
         self.record_bytes.clear();
-        writeln!(self.record_bytes, "@{}", record.name)?;
-        self.record_bytes.extend_from_slice(record.bases());
-        writeln!(self.record_bytes, "\n+{}", record.comment)?;
-        let quality = &record.quality[record.span.clone()];
-        if quality.iter().all(|&value| value < 128) {
-            self.record_bytes
-                .extend(quality.iter().map(|&value| value as u8));
-        } else {
-            self.record_bytes
-                .extend_from_slice(String::from_utf16_lossy(quality).as_bytes());
-        }
-        self.record_bytes.push(b'\n');
+        record.append_fastq(&mut self.record_bytes);
         let out: &mut dyn Write = match &mut self.encoding {
             Encoding::Plain(output) => output,
             Encoding::Gzip(output) => output,

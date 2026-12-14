@@ -5,6 +5,28 @@ use std::fs;
 const MATCH_SCORE: f32 = 0.60206;
 const SEED: usize = 16;
 
+/// Scoring and clipping settings for an adapter FASTA.
+#[derive(Clone, Copy, Debug)]
+pub struct AdapterClipConfig {
+    pub seed_mismatches: u32,
+    pub palindrome_score: i32,
+    pub sequence_score: u32,
+    pub minimum_prefix: usize,
+    pub keep_both: bool,
+}
+
+impl AdapterClipConfig {
+    pub fn new(seed_mismatches: u32, palindrome_score: i32, sequence_score: u32) -> Self {
+        Self {
+            seed_mismatches,
+            palindrome_score,
+            sequence_score,
+            minimum_prefix: 8,
+            keep_both: false,
+        }
+    }
+}
+
 pub struct AdapterClip {
     prefixes: Vec<(Vec<u8>, Vec<u8>)>,
     common: Vec<ClipSequence>,
@@ -45,7 +67,28 @@ impl AdapterClip {
         };
         let text =
             fs::read_to_string(path).map_err(|error| format!("adapter FASTA {path}: {error}"))?;
-        let mut sequences = fasta(&text)?;
+        Self::from_fasta(
+            &text,
+            AdapterClipConfig {
+                seed_mismatches: mismatches,
+                palindrome_score,
+                sequence_score,
+                minimum_prefix,
+                keep_both,
+            },
+        )
+    }
+
+    /// Prepare adapters directly from FASTA text.
+    pub fn from_fasta(text: &str, config: AdapterClipConfig) -> Result<Self, String> {
+        let AdapterClipConfig {
+            seed_mismatches,
+            palindrome_score,
+            sequence_score,
+            minimum_prefix,
+            keep_both,
+        } = config;
+        let mut sequences = fasta(text)?;
         let paired: Vec<_> = sequences
             .keys()
             .filter_map(|name| name.strip_suffix("/1"))
@@ -84,7 +127,7 @@ impl AdapterClip {
             common,
             forward,
             reverse,
-            seed_limit: mismatches.saturating_mul(2),
+            seed_limit: seed_mismatches.saturating_mul(2),
             palindrome_score: palindrome_score as f32,
             sequence_score: sequence_score as f32,
             minimum_overlap: (sequence_score as f32 / MATCH_SCORE).min(15.0) as usize,
@@ -272,15 +315,19 @@ impl ClipSequence {
             u64::MAX
         };
         let read_count = read.len().saturating_sub(clip.minimum_overlap);
-        let mut offsets = BTreeSet::new();
-        for (i, &read_seed) in read_seeds.iter().take(read_count).enumerate() {
-            let overlap_mask = mask(read.len() - i) & adapter_mask;
-            for (j, &adapter_seed) in self.seeds.iter().take(seed_count).enumerate() {
-                if ((read_seed ^ adapter_seed) & overlap_mask).count_ones() <= clip.seed_limit {
-                    offsets.insert(i as isize - (j * self.stride) as isize);
-                }
-            }
-        }
+        let seeds = &read_seeds[..read_count];
+        let full_count = read.len().saturating_sub(SEED - 1).min(read_count);
+        let (full, tail) = seeds.split_at(full_count);
+        let search = SeedSearch {
+            full,
+            tail,
+            read_length: read.len(),
+            adapter: &self.seeds[..seed_count],
+            adapter_mask,
+            stride: self.stride,
+            limit: clip.seed_limit,
+        };
+        let offsets = search.offsets();
         offsets.into_iter().find(|&offset| {
             let start_read = offset.max(0) as usize;
             let start_adapter = (-offset).max(0) as usize;
@@ -311,6 +358,55 @@ impl ClipSequence {
             }
             maximum.max(run) >= clip.sequence_score
         })
+    }
+}
+
+struct SeedSearch<'a> {
+    full: &'a [u64],
+    tail: &'a [u64],
+    read_length: usize,
+    adapter: &'a [u64],
+    adapter_mask: u64,
+    stride: usize,
+    limit: u32,
+}
+
+impl SeedSearch<'_> {
+    fn offsets(&self) -> BTreeSet<isize> {
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("popcnt") {
+            // SAFETY: POPCNT was detected on this CPU.
+            return unsafe { self.offsets_popcnt() };
+        }
+        self.collect()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "popcnt")]
+    fn offsets_popcnt(&self) -> BTreeSet<isize> {
+        self.collect()
+    }
+
+    #[inline(always)]
+    fn collect(&self) -> BTreeSet<isize> {
+        let mut offsets = BTreeSet::new();
+        for (i, &read_seed) in self.full.iter().enumerate() {
+            for (j, &adapter_seed) in self.adapter.iter().enumerate() {
+                if ((read_seed ^ adapter_seed) & self.adapter_mask).count_ones() <= self.limit {
+                    offsets.insert(i as isize - (j * self.stride) as isize);
+                }
+            }
+        }
+        for (i, &read_seed) in self.tail.iter().enumerate() {
+            let i = self.full.len() + i;
+            let overlap_mask = mask(self.read_length - i) & self.adapter_mask;
+            for (j, &adapter_seed) in self.adapter.iter().enumerate() {
+                if ((read_seed ^ adapter_seed) & overlap_mask).count_ones() <= self.limit {
+                    offsets.insert(i as isize - (j * self.stride) as isize);
+                }
+            }
+        }
+        offsets
     }
 }
 

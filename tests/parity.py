@@ -163,6 +163,37 @@ def verify(rust, java, root):
     assert not result.stderr and sample.read_bytes() == probe_output.read_bytes()
     print("PASS malformed input, alias protection, and JVM-free execution")
 
+    result = run([rust, "PE", "--help"])
+    assert b"--basein" in result.stdout and b"ILLUMINACLIP" in result.stdout
+    assert run([rust, "-version"]).stdout == b"0.39\n"
+    assert b"Trimmomatic 0.39 compatibility" in run([rust, "--version"]).stdout
+    positional = root / "-threads"
+    positional.write_bytes(sample.read_bytes())
+    probe = root / "clap.fq"
+    run([rust, "SE", "--quiet", "--phred64", "-phred33", "--threads", "1",
+         "--", positional.name, probe, "MINLEN:1", "TOPHRED33"], cwd=root)
+    assert positional.read_bytes() == probe.read_bytes()
+    result = subprocess.run([rust, "SE", "-threads", "0", sample, probe, "MINLEN:1"], capture_output=True)
+    assert result.returncode == 2 and b"--threads" in result.stderr
+    print("PASS Clap help, versions, flag spellings, and option terminator")
+    if os.name == "posix":
+        expected = []
+        for name, program in (("java", java), ("rust", [rust])):
+            left, right = (root / f"{name}-null-{mate}.fq.gz" for mate in (1, 2))
+            run([*program, "PE", "-quiet", "-phred33", first, second, left, "/dev/null",
+                 right, "/dev/null", "MINLEN:4"])
+            expected.append([read(left), read(right)])
+        assert expected[0] == expected[1]
+        print("PASS repeated null device outputs")
+    if Path("/dev/full").exists():
+        result = subprocess.run(
+            [rust, "SE", "-threads", "4", "-phred33", original, "/dev/full", "MINLEN:1"],
+            capture_output=True,
+            timeout=10,
+        )
+        assert result.returncode == 1 and b"closed" not in result.stderr
+        print("PASS parallel output write failure")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

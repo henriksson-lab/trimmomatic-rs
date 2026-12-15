@@ -103,21 +103,18 @@ may use `/dev/null`. ZIP archives, Pairomatic, and post-v0.39 CLI extensions
 are outside the scope of this port. Compare compressed output after
 decompression.
 
-## Verify against Java
+## Verification
 
-The optional parity suite uses Java 17 or newer to build and run the pinned
-reference. It checks FASTQ records, trim logs, and summaries across all classic
-trimmers, paired-read routing, and plain and compressed files.
+[Tests and upstream comparisons](VERIFICATION.md)
 
-```sh
-git clone --depth 1 --branch v0.39 https://github.com/usadellab/Trimmomatic.git /path/to/Trimmomatic
-cargo build --features cli --locked
-python3 tests/parity.py --upstream /path/to/Trimmomatic
-```
+## Citing
 
-The same harness accepts a packaged upstream release through `--jar`. The
-classic CLI cases have also been checked against the
-[Java v0.40 release](https://github.com/usadellab/Trimmomatic/releases/tag/v0.40).
+> Bolger AM, Lohse M, and Usadel B. Trimmomatic: A flexible trimmer for
+> Illumina sequence data. *Bioinformatics* 30(15), 2114–2120 (2014).
+> [doi.org/10.1093/bioinformatics/btu170](https://doi.org/10.1093/bioinformatics/btu170)
+
+When using the Rust port, also cite its repository and the release or Git
+commit you ran. [trimmomatic-rs repository](https://github.com/henriksson-lab/trimmomatic-rs)
 
 ## License
 
